@@ -1,14 +1,22 @@
 /**
  * Tools loaded on demand: the provider options of an agent function's tool definition (Anthropic's `deferLoading`),
- * and tools the provider runs (Anthropic's tool search). Fake models, and the Anthropic provider on a fake `fetch`.
+ * tools the provider runs (Anthropic's tool search), and the tools `prepareStep` makes active in each model call. Fake
+ * models, and the Anthropic provider on a fake `fetch`.
  */
 import { anthropic, createAnthropic } from '@ai-sdk/anthropic';
 import { Injectable } from '@nestjs/common';
 import type { TestingModule } from '@nestjs/testing';
 import { tool, type LanguageModel } from 'ai';
 import * as z from 'zod';
-import { AgentFunction, AiConfigurationError, AiTools } from '../lib/index.js';
-import { FakeModel } from '../lib/testing/index.js';
+import {
+  AgentFunction,
+  AiConfigurationError,
+  AiTools,
+  type AiPrepareStepContext,
+  type AiStep,
+  type AiStepSettings,
+} from '../lib/index.js';
+import { FakeModel, providerError } from '../lib/testing/index.js';
 import { createAi } from './support/module.js';
 
 @Injectable()
@@ -31,6 +39,30 @@ class OrderTools {
     return [];
   }
 }
+
+/** A catalog the model searches with an agent function of its own: what it finds is offered from the next model call. */
+@Injectable()
+class CatalogTools {
+  @AgentFunction({
+    name: 'search-tools',
+    description: 'Find the tools that do something',
+    inputSchema: z.object({ query: z.string() }),
+  })
+  search({ query }: { query: string }) {
+    return ['find-order', 'list-orders'].filter((name) => name.includes(query));
+  }
+}
+
+/** The search tool, and every tool it has found so far. */
+function activeToolsOf({ steps }: AiPrepareStepContext): AiStepSettings {
+  const found = steps
+    .flatMap((step: AiStep) => step.toolResults)
+    .filter((result) => result.toolName === 'search-tools')
+    .flatMap((result) => result.output as string[]);
+  return { activeTools: ['search-tools', ...found] };
+}
+
+const noWait = { attempts: 2, backoff: { delay: 0, jitter: 'none' as const } };
 
 /** A Messages API answer. */
 function anthropicMessage(content: unknown[], stopReason: string) {
@@ -133,6 +165,153 @@ describe('tools loaded on demand', () => {
       await expect(ai.generateText({ prompt: 'Hi', providerTools: [] as never })).rejects.toThrow(
         '`providerTools` maps names to tools the provider runs',
       );
+      expect(model.calls).toEqual([]);
+    });
+  });
+
+  describe('prepareStep', () => {
+    it('offers each model call the tools it makes active, given the steps so far', async () => {
+      const model = new FakeModel([
+        { toolCalls: [{ name: 'search-tools', input: { query: 'find' } }] },
+        { toolCalls: [{ name: 'find-order', input: { orderId: 'ord_1' } }] },
+        'Your order has shipped.',
+      ]);
+      const { moduleRef: ref, ai } = await createAi(
+        { models: { default: model } },
+        { providers: [OrderTools, CatalogTools] },
+      );
+      moduleRef = ref;
+      const seen: Array<{ stepNumber: number; steps: number; messages: number }> = [];
+
+      const result = await ai.generateText({
+        prompt: 'Where is order ord_1?',
+        tools: [OrderTools, CatalogTools],
+        prepareStep: (step) => {
+          seen.push({ stepNumber: step.stepNumber, steps: step.steps.length, messages: step.messages.length });
+          return activeToolsOf(step);
+        },
+      });
+
+      expect(result.text).toBe('Your order has shipped.');
+      expect(model.calls.map((call) => call.tools)).toEqual([
+        ['search-tools'],
+        ['find-order', 'search-tools'],
+        ['find-order', 'search-tools'],
+      ]);
+      expect(seen).toEqual([
+        { stepNumber: 0, steps: 0, messages: 1 },
+        { stepNumber: 1, steps: 1, messages: 3 },
+        { stepNumber: 2, steps: 2, messages: 5 },
+      ]);
+      expect(moduleRef.get(OrderTools).found).toEqual(['ord_1']);
+    });
+
+    it('offers all the tools when it returns nothing, and may change the tool choice of a model call', async () => {
+      const model = new FakeModel(['one', 'two']);
+      const { moduleRef: ref, ai } = await createAi({ models: { default: model } }, { providers: [OrderTools] });
+      moduleRef = ref;
+
+      await ai.generateText({ prompt: 'Hi', tools: [OrderTools], toolChoice: 'auto', prepareStep: () => undefined });
+      await ai.generateText({
+        prompt: 'Hi',
+        tools: [OrderTools],
+        toolChoice: 'auto',
+        prepareStep: async () => ({ toolChoice: 'none' }),
+      });
+
+      expect(model.calls.map((call) => call.tools)).toEqual([
+        ['find-order', 'list-orders'],
+        ['find-order', 'list-orders'],
+      ]);
+      expect(model.calls.map((call) => call.options.toolChoice)).toEqual([{ type: 'auto' }, { type: 'none' }]);
+    });
+
+    it('is called once per model call: its retries and its fallback get the same tools', async () => {
+      const primary = new FakeModel([providerError(503), providerError(503)]);
+      const backup = new FakeModel(['from the backup']);
+      const { moduleRef: ref, ai } = await createAi(
+        {
+          models: { default: { model: primary, fallback: 'backup' }, backup: { model: backup, retry: false } },
+          defaults: { retry: noWait },
+        },
+        { providers: [OrderTools, CatalogTools] },
+      );
+      moduleRef = ref;
+      const prepareStep = vi.fn(activeToolsOf);
+
+      const result = await ai.generateText({ prompt: 'Hi', tools: [OrderTools, CatalogTools], prepareStep });
+
+      expect(result.text).toBe('from the backup');
+      expect(prepareStep).toHaveBeenCalledTimes(1);
+      expect([...primary.calls, ...backup.calls].map((call) => call.tools)).toEqual([
+        ['search-tools'],
+        ['search-tools'],
+        ['search-tools'],
+      ]);
+    });
+
+    it('applies to streams', async () => {
+      const model = new FakeModel([{ toolCalls: [{ name: 'search-tools', input: { query: 'list' } }] }, 'None yet.']);
+      const { moduleRef: ref, ai } = await createAi(
+        { models: { default: model } },
+        { providers: [OrderTools, CatalogTools] },
+      );
+      moduleRef = ref;
+
+      const answer = ai.streamText({ prompt: 'My orders?', tools: [OrderTools, CatalogTools], prepareStep: activeToolsOf });
+
+      expect(await answer.text).toBe('None yet.');
+      expect(model.calls.map((call) => call.tools)).toEqual([['search-tools'], ['list-orders', 'search-tools']]);
+    });
+
+    it('may make provider tools active', async () => {
+      const model = new FakeModel(['Hello']);
+      const { moduleRef: ref, ai } = await createAi({ models: { default: model } }, { providers: [OrderTools] });
+      moduleRef = ref;
+
+      await ai.generateText({
+        prompt: 'Hi',
+        tools: [OrderTools],
+        providerTools: { toolSearch: anthropic.tools.toolSearchBm25_20251119() },
+        prepareStep: () => ({ activeTools: ['toolSearch'] }),
+      });
+
+      expect(model.lastCall!.tools).toEqual(['toolSearch']);
+    });
+
+    it('refuses a tool the call does not offer, and what is not a function, before the model is called', async () => {
+      const model = new FakeModel(['Hello']);
+      const { moduleRef: ref, ai } = await createAi({ models: { default: model } }, { providers: [OrderTools] });
+      moduleRef = ref;
+
+      await expect(
+        ai.generateText({ prompt: 'Hi', tools: ['find-order'], prepareStep: () => ({ activeTools: ['list-orders'] }) }),
+      ).rejects.toThrow('`prepareStep` made "list-orders" active, which the call does not offer');
+      await expect(ai.generateText({ prompt: 'Hi', prepareStep: () => ({ activeTools: ['find-order'] }) })).rejects.toThrow(
+        AiConfigurationError,
+      );
+      await expect(
+        ai.generateText({ prompt: 'Hi', tools: ['find-order'], prepareStep: () => ({ activeTools: 'find-order' as never }) }),
+      ).rejects.toThrow('not an array of tool names');
+      expect(() => ai.streamText({ prompt: 'Hi', prepareStep: 'all' as never })).toThrow(
+        '`prepareStep` is a function, called before each model call.',
+      );
+      expect(model.calls).toEqual([]);
+    });
+
+    it("rejects the call with what it throws", async () => {
+      const model = new FakeModel(['Hello']);
+      const { moduleRef: ref, ai } = await createAi({ models: { default: model } });
+      moduleRef = ref;
+
+      await expect(
+        ai.generateText({
+          prompt: 'Hi',
+          prepareStep: () => {
+            throw new Error('The catalog is down');
+          },
+        }),
+      ).rejects.toThrow('The catalog is down');
       expect(model.calls).toEqual([]);
     });
   });

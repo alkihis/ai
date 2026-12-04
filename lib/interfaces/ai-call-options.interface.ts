@@ -1,10 +1,32 @@
 import type { LanguageModel, ModelMessage } from 'ai';
 import type { AiBudget, AiCallSettings } from './ai-module-options.interface.js';
+import type { AiStep } from './ai-result.interface.js';
 import type { AiSchema } from './ai-schema.interface.js';
 import type { AiCaller, AiToolSelection } from './ai-tool.interface.js';
 import type { AiUsageEvent } from './ai-usage.interface.js';
 
 export type AiToolChoice = 'auto' | 'none' | 'required' | { type: 'tool'; toolName: string };
+
+/** What `prepareStep` receives before each model call of a call. */
+export interface AiPrepareStepContext {
+  /** The model call about to be made, from 0. */
+  stepNumber: number;
+  /** The model calls made so far. */
+  steps: readonly AiStep[];
+  /** The conversation the model is about to read, without the system prompt. */
+  messages: readonly ModelMessage[];
+}
+
+/** What `prepareStep` changes for one model call, its retries and its fallbacks. */
+export interface AiStepSettings {
+  /**
+   * The tools the model is offered in this model call, by name, among the call's `tools` and `providerTools`.
+   * Default: all of them.
+   */
+  activeTools?: readonly string[];
+  /** Default: the call's `toolChoice`. */
+  toolChoice?: AiToolChoice;
+}
 
 /**
  * A tool the provider runs on its side, as the provider's package makes it: `anthropic.tools.toolSearchBm25_20251119()`.
@@ -40,6 +62,11 @@ export interface AiCallOptions extends AiCallSettings {
    * caller, guards or scopes; a tool the application runs is an agent function.
    */
   providerTools?: Record<string, AiProviderTool>;
+  /**
+   * Called before each model call, with the steps so far: what it returns applies to that model call, its retries and
+   * its fallbacks. Its `activeTools` let the model start with a few tools, and be offered more once it asks for them.
+   */
+  prepareStep?: (step: AiPrepareStepContext) => AiStepSettings | void | Promise<AiStepSettings | void>;
   /** Who the call acts for: what agent functions and their guards see. */
   caller?: AiCaller;
   toolChoice?: AiToolChoice;

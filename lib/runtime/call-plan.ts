@@ -35,6 +35,7 @@ export interface CallPlan extends PolicyPlan {
   messages: ModelMessage[];
   tools?: ToolSet;
   toolChoice?: AiToolChoice;
+  prepareStep?: AiCallOptions['prepareStep'];
   caller: AiCaller;
   listeners: Array<(event: AiUsageEvent) => void | Promise<void>>;
   settingsFor(model: ResolvedModel): GenerationSettings;
@@ -94,6 +95,10 @@ export function createCallPlan(
     throw new AiConfigurationError(`\`maxSteps\` must be a whole number of at least 1. Got ${String(maxSteps)}.`);
   }
 
+  if (options.prepareStep !== undefined && typeof options.prepareStep !== 'function') {
+    throw new AiConfigurationError('`prepareStep` is a function, called before each model call.');
+  }
+
   const budget = options.budget ?? defaults.budget;
   validateBudget(budget);
 
@@ -120,6 +125,7 @@ export function createCallPlan(
     messages: messagesOf(options),
     ...(selected && { tools: selected }),
     ...(options.toolChoice !== undefined && { toolChoice: options.toolChoice }),
+    ...(options.prepareStep && { prepareStep: options.prepareStep }),
     caller,
     listeners: [moduleOptions.onUsage, options.onUsage].filter((listener) => typeof listener === 'function'),
     source: options.label ?? 'AiService',
