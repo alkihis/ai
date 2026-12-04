@@ -45,7 +45,10 @@ export class AiTextStream {
   /** Settles with the first chunk, or with the call's error when it fails before one. */
   private readonly opened: Promise<void>;
 
-  /** @internal */
+  /**
+   * Built by `AiService`. Kept in the built declarations: without it, the
+   * class would look constructible with no arguments.
+   */
   constructor(
     private readonly controller: AbortController,
     produce: (emit: (chunk: UIMessageChunk) => void) => Promise<AiTextResult>,

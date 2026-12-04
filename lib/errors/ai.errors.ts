@@ -75,6 +75,7 @@ export class AiToolError extends AiError {
   }
 }
 
+/** @internal A model as error messages name it. */
 export function describeModel(model: AiModelInfo): string {
   return model.name ?? `${model.provider}:${model.modelId}`;
 }

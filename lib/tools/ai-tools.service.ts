@@ -79,12 +79,9 @@ export class AiTools implements OnModuleInit {
    */
   select(
     selection: AiToolSelection,
-    {
-      caller = {},
-      onExecute,
-      onProgress,
-      execute = true,
-    }: {
+    // Named, and read below: a destructured parameter would keep the names of
+    // the internal options in the built declarations, where their types are stripped.
+    options: {
       caller?: AiCaller;
       /** @internal */
       onExecute?: () => void;
@@ -94,6 +91,7 @@ export class AiTools implements OnModuleInit {
       execute?: boolean;
     } = {},
   ): ToolSet {
+    const { caller = {}, onExecute, onProgress, execute = true } = options;
     this.scan();
     const tools: ToolSet = {};
     for (const entry of this.resolve(selection)) {
