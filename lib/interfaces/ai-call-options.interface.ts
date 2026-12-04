@@ -6,6 +6,17 @@ import type { AiUsageEvent } from './ai-usage.interface.js';
 
 export type AiToolChoice = 'auto' | 'none' | 'required' | { type: 'tool'; toolName: string };
 
+/**
+ * A tool the provider runs on its side, as the provider's package makes it: `anthropic.tools.toolSearchBm25_20251119()`.
+ */
+export interface AiProviderTool {
+  type: 'provider';
+  /** `<provider>.<tool>`. */
+  id: `${string}.${string}`;
+  args: Record<string, unknown>;
+  isProviderExecuted: true;
+}
+
 /** A model: its name in `forRoot({ models })`, or a `LanguageModel`. */
 export type AiModelReference = string | Exclude<LanguageModel, string>;
 
@@ -23,6 +34,12 @@ export interface AiCallOptions extends AiCallSettings {
    * functions). The model is offered each as a tool, and only those listed here.
    */
   tools?: AiToolSelection;
+  /**
+   * Tools the provider runs on its side, by the name the model calls them by, as the provider's package makes them:
+   * `{ toolSearch: anthropic.tools.toolSearchBm25_20251119() }`. They run no code of the application, so they have no
+   * caller, guards or scopes; a tool the application runs is an agent function.
+   */
+  providerTools?: Record<string, AiProviderTool>;
   /** Who the call acts for: what agent functions and their guards see. */
   caller?: AiCaller;
   toolChoice?: AiToolChoice;

@@ -43,6 +43,7 @@ export type {
   AiModelReference,
   AiObjectCallOptions,
   AiObjectResult,
+  AiProviderTool,
   AiSchema,
   AiStep,
   AiTextResult,
